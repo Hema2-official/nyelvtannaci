@@ -105,12 +105,12 @@
 
 	{#if part.references && part.references.length > 0}
 		<div class="space-y-1">
-			<p class="text-xs font-medium tracking-wider text-slate-500 uppercase">Hivatkozások</p>
+			<p class="text-xs font-medium tracking-wider text-muted-foreground uppercase">Hivatkozások</p>
 			{#each part.references as ref (ref)}
 				<!-- This had a " char and I found it using the „[^”]*$ regex! How cool is that?
 				 About two years ago, I didn't even know much about regex. I learnt it while
 				 sketching up a parser in C3. -->
-				<p class="text-xs text-slate-400 italic">„{ref}”</p>
+				<p class="text-xs text-muted-foreground italic">„{ref}”</p>
 			{/each}
 		</div>
 	{/if}

@@ -51,7 +51,7 @@
 	<Label class="pb-2 text-lg text-muted-foreground" for="input-editor">Ellenőrizendő szöveg</Label>
 	<Textarea
 		id="input-editor"
-		class="max-h-[40dvh] min-h-36 w-full resize-none overflow-y-auto! border-none px-3 py-2.5 text-base! outline-none"
+		class="max-h-[40dvh] min-h-36 w-full resize-none overflow-y-auto! px-3 py-2.5 text-base! outline-none"
 		bind:ref={textareaRef}
 		bind:value={viewState.currentInput}
 		disabled={checkResource.loading}
@@ -61,7 +61,7 @@
 	<div class="flex w-full items-center justify-between gap-3 pt-2">
 		<span
 			class="hidden text-sm text-muted-foreground transition-opacity select-none md:inline
-				{allowSubmit ? 'opacity-60' : 'opacity-40'}"
+				{allowSubmit ? '' : 'opacity-70'}"
 		>
 			<Kbd.Group>
 				<Kbd.Root>Ctrl</Kbd.Root>
