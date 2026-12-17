@@ -275,6 +275,179 @@ describe('checkResultInvariants', () => {
 		).toBeUndefined();
 	});
 
+	// measured, DeepSeek V4.1 Flash -1214 and -1017, 2026-12-14: once in three runs each
+	it('rejects a change that swallows the article before the word it fixes', () => {
+		const problem = checkResultInvariants(
+			'A Petőfi-híd felújítása jövőre kezdődik.',
+			result(['Petőfi híd', 'corrected'], [' felújítása jövőre kezdődik.', 'original'])
+		);
+		expect(problem).toMatch(/This text of the input is left out of every part/);
+		expect(problem).toContain(
+			'"A", at the start and before " Petőfi-híd felújítá…" ("Petőfi híd" stands in for "A Petőfi-híd")'
+		);
+	});
+
+	it('accepts the same correction with the article kept, or taken out on purpose', () => {
+		const sentence = 'A Petőfi-híd felújítása jövőre kezdődik.';
+		expect(
+			checkResultInvariants(
+				sentence,
+				result(
+					['A ', 'original'],
+					['Petőfi híd', 'corrected'],
+					[' felújítása jövőre kezdődik.', 'original']
+				)
+			)
+		).toBeUndefined();
+		expect(
+			checkResultInvariants(
+				sentence,
+				result(
+					['A ', 'removed'],
+					['Petőfi híd', 'corrected'],
+					[' felújítása jövőre kezdődik.', 'original']
+				)
+			)
+		).toBeUndefined();
+	});
+
+	it('names every swallowed stretch at once, at both edges and across changes', () => {
+		const problem = checkResultInvariants(
+			'A Petőfi-híd felújítása jövőre kezdődik, és a Margit-híd is.',
+			result(
+				['Petőfi híd', 'corrected'],
+				[' jövőre kezdődik, és a ', 'original'],
+				['Margit híd', 'corrected'],
+				[' is.', 'original']
+			)
+		);
+		expect(problem).toMatch(/These 2 stretches of the input are left out/);
+		expect(problem).toContain('"A", at the start');
+		expect(problem).toContain('"felújítása", after "A Petőfi-híd "');
+		// the second change stood for exactly its own words, so it is not named
+		expect(problem).not.toContain('"Margit híd" stands in for');
+	});
+
+	// measured: the loss check forgave these nine characters
+	it('names a stretch of several words swallowed at the end', () => {
+		expect(
+			checkResultInvariants(
+				'Rossz a munkaerő-piaci helyzet.',
+				result(['Rossz a ', 'original'], ['munkaerőpiaci', 'corrected'])
+			)
+		).toContain('"helyzet.", after "…sz a munkaerő-piaci ", at the end');
+		expect(
+			checkResultInvariants(
+				'Ez a doboz kissebb, mint a másik.',
+				result(['Ez a doboz ', 'original'], ['kisebb', 'corrected'])
+			)
+		).toContain('"mint a másik.", after "Ez a doboz kissebb, ", at the end');
+	});
+
+	it('rejects a doubled word dropped by a correction rather than a removed part', () => {
+		const doubled = 'Ez nem a a jó válasz.';
+		expect(
+			checkResultInvariants(
+				doubled,
+				result(['Ez nem ', 'original'], ['a', 'corrected'], [' jó válasz.', 'original'])
+			)
+		).toContain('("a" stands in for "a a")');
+		expect(
+			checkResultInvariants(
+				doubled,
+				result(['Ez nem ', 'original'], ['a ', 'removed'], ['a jó válasz.', 'original'])
+			)
+		).toBeUndefined();
+	});
+
+	it('lets a merge, a split, a hyphen, a capital and a fixed letter through', () => {
+		const accepted: [string, PartInput[]][] = [
+			['szilikon mentes', [['szilikonmentes', 'corrected']]],
+			[
+				'Ez testreszabott.',
+				[
+					['Ez ', 'original'],
+					['testre szabott', 'corrected'],
+					['.', 'original']
+				]
+			],
+			['A Petőfi-híd', [['A Petőfi híd', 'corrected']]],
+			[
+				'Ez a doboz kissebb mint a másik.',
+				[
+					['Ez a doboz ', 'original'],
+					['kisebb, mint', 'corrected'],
+					[' a másik.', 'original']
+				]
+			],
+			[
+				'az Európai Uniós pénzek',
+				[
+					['az ', 'original'],
+					['európai uniós', 'corrected'],
+					[' pénzek', 'original']
+				]
+			],
+			[
+				'Holnap vissza térek.',
+				[
+					['Holnap visszatérek', 'corrected'],
+					['.', 'original']
+				]
+			],
+			['tely', [['tej', 'corrected']]]
+		];
+		for (const [text, parts] of accepted)
+			expect(checkResultInvariants(text, result(...parts)), text).toBeUndefined();
+	});
+
+	it('lets a shared utótag go from the first member of a coordination', () => {
+		expect(
+			checkResultInvariants(
+				'Magyar helyesírás-ellenőrző és nyelvtan-ellenőrző',
+				result(['Magyar ', 'original'], ['helyesírás- és nyelvtanellenőrző', 'corrected'])
+			)
+		).toBeUndefined();
+		expect(
+			checkResultInvariants(
+				'Mesterséges színezék, parabén és szilikon mentes!',
+				result(['Mesterségesszínezék-, parabén- és szilikonmentes', 'corrected'], ['!', 'original'])
+			)
+		).toBeUndefined();
+	});
+
+	// the logs, 2026-12-16: 419 right answers read as swallowing when the " " went to the first space
+	it('reads a bare space between two changes where it fits them, not where it comes first', () => {
+		expect(
+			checkResultInvariants(
+				'Ez több napos tovább képzés volt.',
+				result(
+					['Ez ', 'original'],
+					['többnapos', 'corrected'],
+					[' ', 'original'],
+					['továbbképzés', 'corrected'],
+					[' volt.', 'original']
+				)
+			)
+		).toBeUndefined();
+	});
+
+	// the logs again: 72 right answers on this case read as dropping the "e" they had moved
+	it('does not call a moved word a dropped one', () => {
+		expect(
+			checkResultInvariants(
+				'Nem e akarsz el menni a boltba',
+				result(
+					['Nem ', 'original'],
+					['akarsz-e', 'corrected'],
+					[' ', 'original'],
+					['elmenni', 'corrected'],
+					[' a boltba', 'original']
+				)
+			)
+		).toBeUndefined();
+	});
+
 	it('does not count removed parts as loss, since removing is legitimate', () => {
 		const withFiller = 'Ez a a mondat jó, és elég hosszú ahhoz, hogy a hányados ne essen le.';
 		const problem = checkResultInvariants(

@@ -35,6 +35,178 @@ function inContext(input: string, start: number, end: number) {
 	);
 }
 
+/** What a word is made of once case, hyphens, spaces and punctuation are set aside. */
+function lettersOf(text: string) {
+	return Array.from(text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
+}
+
+/** Edit distance between two letter sequences. */
+function distance(a: string[], b: string[]) {
+	let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+	for (let i = 1; i <= a.length; i++) {
+		const current = [i];
+		for (let j = 1; j <= b.length; j++)
+			current[j] = Math.min(
+				previous[j] + 1,
+				current[j - 1] + 1,
+				previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+			);
+		previous = current;
+	}
+	return previous[b.length];
+}
+
+/** Whether `changed` has letters to spare for `word` once `rest` has taken its own. */
+function hasRoomFor(word: string[], changed: string[], rest: string[]) {
+	const spare = new Map<string, number>();
+	for (const letter of changed) spare.set(letter, (spare.get(letter) ?? 0) + 1);
+	for (const letter of rest) spare.set(letter, (spare.get(letter) ?? 0) - 1);
+	return word.every((letter) => {
+		const count = spare.get(letter) ?? 0;
+		spare.set(letter, count - 1);
+		return count > 0;
+	});
+}
+
+/**
+ * The words at either edge of `replaced` that `changed` leaves out, as one stretch an edge, in
+ * offsets into `replaced`. A word is left out when the closest reading of the change against
+ * the replaced text matches its letters to nothing - writing the change without the word costs
+ * no more than writing it with the word mangled - and its letters are not elsewhere in the
+ * change either, which is where a moved word is (`e akarsz` -> `akarsz-e`). That separates
+ * `A Petőfi-híd` -> `Petőfi híd`, where the article is gone, from `kissebb mint` ->
+ * `kisebb, mint`, where the edge word is still there with a letter fixed, and from
+ * `helyesírás-ellenőrző és` -> `helyesírás- és`, where it lost only its utótag. Comparing
+ * letters alone lets a merge, a split, a hyphen and a capital through untouched, and the last
+ * word standing is the word being fixed, so it is never asked about.
+ */
+function leftOutStretches(replaced: string, changed: string): [start: number, end: number][] {
+	const words = [...replaced.matchAll(/\S+/g)]
+		.map((match) => ({
+			start: match.index!,
+			end: match.index! + match[0].length,
+			letters: lettersOf(match[0])
+		}))
+		.filter((word) => word.letters.length);
+	const target = lettersOf(changed);
+	const lettersBetween = (first: number, last: number) =>
+		words.slice(first, last + 1).flatMap((word) => word.letters);
+
+	let first = 0;
+	let last = words.length - 1;
+	let cost = distance(lettersBetween(first, last), target);
+	/** Whether the word at `index`, an edge of what is left, can go without costing anything. */
+	const goes = (index: number) => {
+		const rest =
+			index === first ? lettersBetween(first + 1, last) : lettersBetween(first, last - 1);
+		const without = distance(rest, target);
+		if (without + words[index].letters.length > cost) return false;
+		if (hasRoomFor(words[index].letters, target, rest)) return false;
+		cost = without;
+		return true;
+	};
+	// the first edge is settled before the second, so a doubled word is named once
+	while (first < last && goes(first)) first++;
+	const leading = first;
+	while (last > first && goes(last)) last--;
+
+	const leftOut: [number, number][] = [];
+	if (leading > 0) leftOut.push([words[0].start, words[leading - 1].end]);
+	if (last < words.length - 1) leftOut.push([words[last + 1].start, words.at(-1)!.end]);
+	return leftOut;
+}
+
+type Segment = { originals: boolean; parts: Part[] };
+
+const textOf = (segment: Segment) => segment.parts.map((part) => part.text).join('');
+
+/** A block of originals with more places than this to go is not worth settling. */
+const MAX_PLACES = 12;
+
+/**
+ * Where each segment sits in the input, in the reading that tiles it and fits the changes most
+ * closely: the originals placed so that the letters each run of changes stands in for are as
+ * near as they go to the letters it writes. The earliest placement will not do here. A bare
+ * `" "` between `többnapos` and `továbbképzés` goes first to the space inside `több napos`,
+ * and the second change then stands in for `napos tovább képzés`, the word `napos` with it -
+ * 419 right answers in the session logs read that way. Undefined when no reading tiles the
+ * input, or when one block could go to too many places to say.
+ */
+function closestReading(input: string, segments: Segment[]): [number, number][] | undefined {
+	const blocks = segments.flatMap((segment, index) =>
+		segment.originals ? [{ index, text: textOf(segment) }] : []
+	);
+	if (!blocks.length) return [[0, input.length]];
+
+	// every reading places each block between where it goes earliest and where it goes latest
+	const places: number[][] = [];
+	let from = 0;
+	for (const { text } of blocks) {
+		const at = input.indexOf(text, from);
+		if (at === -1) return undefined;
+		places.push([at]);
+		from = at + text.length;
+	}
+	let to = input.length;
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		const { text } = blocks[i];
+		const latest = to < text.length ? -1 : input.lastIndexOf(text, to - text.length);
+		const earliest = places[i][0];
+		if (latest < earliest) return undefined;
+		let at = input.indexOf(text, earliest + 1);
+		while (at !== -1 && at <= latest) {
+			places[i].push(at);
+			at = input.indexOf(text, at + 1);
+		}
+		if (places[i].length > MAX_PLACES) return undefined;
+		to = latest;
+	}
+
+	/** What the segment at `index` costs standing in for the input from `start` to `end`. */
+	const cost = (index: number, start: number, end: number) => {
+		const run = segments[index];
+		if (!run) return start === end ? 0 : Infinity;
+		return distance(lettersOf(input.slice(start, end)), lettersOf(textOf(run)));
+	};
+
+	// for each place of each block: the cheapest reading up to it, and the place before it
+	const best = places.map((options) => options.map(() => ({ total: Infinity, from: -1 })));
+	places[0].forEach((at, k) => (best[0][k].total = cost(blocks[0].index - 1, 0, at)));
+	for (let i = 1; i < blocks.length; i++)
+		places[i].forEach((at, k) =>
+			places[i - 1].forEach((previous, j) => {
+				const end = previous + blocks[i - 1].text.length;
+				if (end > at || best[i - 1][j].total === Infinity) return;
+				const total = best[i - 1][j].total + cost(blocks[i].index - 1, end, at);
+				if (total < best[i][k].total) best[i][k] = { total, from: j };
+			})
+		);
+	const lastBlock = blocks.length - 1;
+	let pick = -1;
+	let cheapest = Infinity;
+	places[lastBlock].forEach((at, k) => {
+		const end = at + blocks[lastBlock].text.length;
+		const total = best[lastBlock][k].total + cost(blocks[lastBlock].index + 1, end, input.length);
+		if (total < cheapest) {
+			cheapest = total;
+			pick = k;
+		}
+	});
+	if (pick === -1) return undefined;
+
+	const spans: [number, number][] = [];
+	for (let i = lastBlock; i >= 0; i--) {
+		const at = places[i][pick];
+		spans[blocks[i].index] = [at, at + blocks[i].text.length];
+		pick = best[i][pick].from;
+	}
+	segments.forEach((segment, index) => {
+		if (!segment.originals)
+			spans[index] = [spans[index - 1]?.[1] ?? 0, spans[index + 1]?.[0] ?? input.length];
+	});
+	return spans;
+}
+
 /**
  * Lays the parts over the input, the `original` ones as fixed points, and says what the quote
  * check cannot: it asks only whether each quote is somewhere in the input, so a quote that
@@ -53,10 +225,23 @@ function inContext(input: string, start: number, end: number) {
  * nothing would place them, so a gap found that way is in every reading. The last one is tried
  * at the very end first, where a preceding change can make it belong. A change that removes
  * something is left alone: what it covers is the model's to say.
+ *
+ * And a word a change swallows. `A Petőfi-híd felújítása jövőre kezdődik.` came back as
+ * `Petőfi híd` corrected and the rest original, so the change stood in for `A Petőfi-híd` and
+ * the article was in no part - once in three runs each for DeepSeek V4.1 Flash `-1214` and
+ * `-1017` on 2026-12-14, the one mangling either snapshot produced. The loss check forgives up
+ * to twelve characters, and the change is not the input again, so neither of the checks above
+ * saw it.
+ * Once the parts tile the input, the words at the edges of what each change stands in for are
+ * asked about in the reading that fits the changes best (`closestReading`): a word whose
+ * letters the change does not write is named. Replayed over the 11,590 answers in the session
+ * logs on 2026-12-16 it sent back 40 that the checks before it let through - 39 wrong, and one
+ * unlabelled input whose doubled article went as a corrected `a` instead of a removed one -
+ * and no right answer.
  */
 function alignmentProblems(input: string, parts: Part[]): string[] {
 	// consecutive originals form one block; between two blocks sits a run of changes
-	const segments: { originals: boolean; parts: Part[] }[] = [];
+	const segments: Segment[] = [];
 	for (const part of parts) {
 		const originals = part.type === 'original';
 		const last = segments.at(-1);
@@ -65,6 +250,7 @@ function alignmentProblems(input: string, parts: Part[]): string[] {
 	}
 
 	const dropped: string[] = [];
+	const swallowed: string[] = [];
 	const unchanged: string[] = [];
 	const misplaced: string[] = [];
 	let cursor = 0;
@@ -114,11 +300,33 @@ function alignmentProblems(input: string, parts: Part[]): string[] {
 	});
 	settle(input.length);
 
+	// what a change stands in for is only worth asking about once the parts tile the input
+	const reading = dropped.length || misplaced.length ? undefined : closestReading(input, segments);
+	reading?.forEach(([start, end], index) => {
+		const segment = segments[index];
+		if (segment.originals || segment.parts.some((part) => part.type === 'removed')) return;
+		const replaced = input.slice(start, end);
+		const changed = textOf(segment);
+		for (const [from, to] of leftOutStretches(replaced, changed))
+			swallowed.push(
+				`${inContext(input, start + from, start + to)} ` +
+					`(${JSON.stringify(changed)} stands in for ${JSON.stringify(replaced)})`
+			);
+	});
+
 	const problems: string[] = [];
 	if (dropped.length)
 		problems.push(
 			`This text of the input is in no part: ${dropped.join('; ')}. ` +
 				`Every character of the input belongs to some part - an original one if it stays, a removed one that says why if it goes.`
+		);
+	if (swallowed.length)
+		problems.push(
+			`${swallowed.length === 1 ? 'This text of the input is' : `These ${swallowed.length} stretches of the input are`} ` +
+				`left out of every part, by a change that stands in for ${swallowed.length === 1 ? 'it' : 'them'} ` +
+				`without writing ${swallowed.length === 1 ? 'it' : 'them'}: ${swallowed.join('; ')}. ` +
+				`A change covers only the words it changes: a word that stays goes in an original part next to it, ` +
+				`and a word you take out is a removed part that says why.`
 		);
 	if (unchanged.length)
 		problems.push(
