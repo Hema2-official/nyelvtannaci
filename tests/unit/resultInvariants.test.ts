@@ -86,11 +86,17 @@ describe('checkResultInvariants', () => {
 	// the measured defect: "belőle.Apja", where the space between two parts went missing
 	it('rejects a full stop glued to the next sentence', () => {
 		const twoSentences = 'Ez jó. Az is jó.';
-		const problem = checkResultInvariants(
-			twoSentences,
-			result(['Ez jó.', 'original'], ['Az is jó.', 'original'])
-		);
-		expect(problem).toMatch(/space lost/i);
+		// between two originals the alignment names the very space that went missing
+		expect(
+			checkResultInvariants(twoSentences, result(['Ez jó.', 'original'], ['Az is jó.', 'original']))
+		).toMatch(/in no part: " ", after "Ez jó\."/);
+		// inside a change it cannot, and the joined text still shows it
+		expect(
+			checkResultInvariants(
+				twoSentences,
+				result(['Ez ', 'original'], ['jó.Az', 'corrected'], [' is jó.', 'original'])
+			)
+		).toMatch(/space lost/i);
 	});
 
 	it('allows a full stop glued to a letter when the input already had one', () => {
@@ -158,6 +164,114 @@ describe('checkResultInvariants', () => {
 		expect(checkResultInvariants('tely', result(['tej', 'corrected']))).toBeUndefined();
 		expect(
 			checkResultInvariants('testreszabott', result(['testre szabott', 'corrected']))
+		).toBeUndefined();
+	});
+
+	// measured, Qwen4 35B A3B, 2026-12-04: the control case that exists to see a sentence left alone
+	it('rejects a letter lost between two original parts', () => {
+		const sentence = 'Aláírtunk egy hosszú távú szerződést.';
+		const problem = checkResultInvariants(
+			sentence,
+			result(['Aláírtunk egy hosszú távú szerződés', 'original'], ['.', 'original'])
+		);
+		expect(problem).toMatch(/in no part/i);
+		expect(problem).toContain('"t", after "…osszú távú szerződés" and before "."');
+	});
+
+	it('rejects a space lost between two original parts', () => {
+		const sentence = 'A Váci utcán mentünk végig.';
+		const problem = checkResultInvariants(
+			sentence,
+			result(['A Váci utcán', 'original'], ['mentünk végig.', 'original'])
+		);
+		expect(problem).toMatch(/in no part: " "/i);
+	});
+
+	it('rejects text lost before the first part and after the last', () => {
+		expect(
+			checkResultInvariants(
+				input,
+				result(['kutató intézet munkatársai jól dolgoznak.', 'original'])
+			)
+		).toContain('"A ", at the start');
+		expect(
+			checkResultInvariants(
+				input,
+				result(['A ', 'original'], ['kutatóintézet', 'corrected'], [' munkatársai jól', 'original'])
+			)
+		).toContain('" dolgoznak.", after "…ézet munkatársai jól", at the end');
+	});
+
+	// measured, same day: explained as "should be 14-én", and the text still said ".-én"
+	it('rejects a correction whose text is still the input, naming every one', () => {
+		const dated =
+			'A minisztérium 2024. október 14.-én tartott ülésén az Európai Uniós pénzekről volt szó.';
+		const problem = checkResultInvariants(
+			dated,
+			result(
+				['A minisztérium 2024. október 14', 'original'],
+				['.-én', 'corrected'],
+				[' tartott ülésén az Európai ', 'original'],
+				['Uniós', 'corrected'],
+				[' pénzekről volt szó.', 'original']
+			)
+		);
+		expect(problem).toMatch(/These 2 parts are marked as a change/);
+		expect(problem).toContain('".-én", "Uniós"');
+	});
+
+	it('rejects an added part that only repeats the input', () => {
+		const problem = checkResultInvariants(
+			input,
+			result(
+				['A ', 'original'],
+				['kutató', 'added'],
+				[' intézet munkatársai jól dolgoznak.', 'original']
+			)
+		);
+		expect(problem).toMatch(/exactly what the input already says: "kutató"/);
+	});
+
+	it('reports a lost letter and an unchanged correction in one complaint', () => {
+		const problem = checkResultInvariants(
+			input,
+			result(
+				['A ', 'original'],
+				['kutató intézet', 'corrected'],
+				[' munkatársai jól dolgozna', 'original'],
+				['.', 'original']
+			)
+		);
+		expect(problem).toMatch(/in no part: "k"/);
+		expect(problem).toMatch(/exactly what the input already says: "kutató intézet"/);
+	});
+
+	it('rejects original parts that come out of order', () => {
+		const problem = checkResultInvariants(
+			input,
+			result([' munkatársai jól dolgoznak.', 'original'], ['A kutató intézet', 'original'])
+		);
+		expect(problem).toMatch(/out of order or twice: "A kutató intézet"/);
+	});
+
+	// the last original also stood inside the text the change before it replaced; placed as early
+	// as it goes, it would leave its own copy at the end looking dropped
+	it('places the last original at the end when a change before it covers the same words', () => {
+		expect(
+			checkResultInvariants(
+				'Ez nagyon nagyon',
+				result(['Ez nagyon,', 'corrected'], [' nagyon', 'original'])
+			)
+		).toBeUndefined();
+	});
+
+	it('accepts a correction that inserts between two originals, such as a comma', () => {
+		const clause = 'Nem jött el mert beteg volt.';
+		expect(
+			checkResultInvariants(
+				clause,
+				result(['Nem jött el', 'original'], [',', 'corrected'], [' mert beteg volt.', 'original'])
+			)
 		).toBeUndefined();
 	});
 
